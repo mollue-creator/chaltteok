@@ -1,0 +1,15 @@
+{
+  "name": "찰떡툰",
+  "short_name": "찰떡툰",
+  "description": "대충 그려도 찰떡같이. 한 장에 한 컷 인스타툰 도구",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#F6F4F0",
+  "theme_color": "#F6F4F0",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}
