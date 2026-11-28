@@ -167,8 +167,8 @@ const Ed = (() => {
   // ---------- 실행 취소 ----------
   function H_(p = page()) { if (!hist.has(p.id)) hist.set(p.id, { u: [], r: [] }); return hist.get(p.id); }
   const snap = p => ({ sketch: p.sketch.slice(), strokes: p.strokes.slice(), objects: clone(p.objects) });
-  function pushUndo() { const hh = H_(); hh.u.push(snap(page())); if (hh.u.length > 60) hh.u.shift(); hh.r.length = 0; }
-  function restore(s) { const p = page(); p.sketch = s.sketch; p.strokes = s.strokes; p.objects = s.objects; sel = null; rebuildStrokes(); objBar(); requestRender(); scheduleSave(); }
+  function pushUndo() { const hh = H_(); hh.u.push(snap(page())); if (hh.u.length > 60) hh.u.shift(); hh.r.length = 0; syncUndo(); }
+  function restore(s) { const p = page(); p.sketch = s.sketch; p.strokes = s.strokes; p.objects = s.objects; sel = null; rebuildStrokes(); objBar(); requestRender(); scheduleSave(); syncUndo(); }
   function undo() { const hh = H_(); if (!hh.u.length) return toast('더 되돌릴 것이 없어요'); hh.r.push(snap(page())); restore(hh.u.pop()); }
   function redo() { const hh = H_(); if (!hh.r.length) return; hh.u.push(snap(page())); restore(hh.r.pop()); }
 
@@ -182,30 +182,77 @@ const Ed = (() => {
   }
 
   // ---------- 화면 맞춤 ----------
+  // view.z = 확대 배율(1 = 화면에 꽉 맞춤), view.x/y = 가운데에서 옮긴 거리(화면 px)
+  const view = { z: 1, x: 0, y: 0 }, ZMIN = 1, ZMAX = 6, MAXPX = 2160;
+  let fitW = 300, sharpT = 0;
   function layout() {
     if (!ep) return;
     const st = $('#stage'), aw = st.clientWidth - 28, ah = st.clientHeight - 28;
-    const w = Math.max(120, Math.floor(Math.min(aw, ah * W / H))), dpr = Math.min(window.devicePixelRatio || 1, 2);
-    cv.style.width = w + 'px'; cv.style.height = Math.round(w * H / W) + 'px';
-    cv.width = Math.round(w * dpr); cv.height = Math.round(w * H / W * dpr);
-    strokeC.width = cv.width; strokeC.height = cv.height; scale = cv.width / W;
-    rebuildStrokes(); render();
+    fitW = Math.max(120, Math.floor(Math.min(aw, ah * W / H)));
+    applyView(true);
+  }
+  // sharp=false면 CSS만 바꿔 빠르게 따라가고, 손을 떼면 sharp=true로 선명하게 다시 그린다
+  function applyView(sharp) {
+    const st = $('#stage'), sw_ = st.clientWidth, sh = st.clientHeight;
+    view.z = Math.min(ZMAX, Math.max(ZMIN, view.z));
+    const cw = fitW * view.z, ch = cw * H / W;
+    if (view.z <= 1.001) { view.x = 0; view.y = 0; }
+    else { view.x = Math.max(-cw / 2, Math.min(cw / 2, view.x)); view.y = Math.max(-ch / 2, Math.min(ch / 2, view.y)); }
+    cv.style.width = cw + 'px'; cv.style.height = ch + 'px';
+    cv.style.left = ((sw_ - cw) / 2 + view.x) + 'px'; cv.style.top = ((sh - ch) / 2 + view.y) + 'px';
+    const zl = $('#zoomLabel'); if (zl) zl.textContent = Math.round(view.z * 100) + '%';
+    clearTimeout(sharpT);
+    if (sharp) sharpen(); else sharpT = setTimeout(sharpen, 180);
+  }
+  function sharpen() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const pw = Math.round(Math.min(fitW * view.z * dpr, MAXPX)), ph = Math.round(pw * H / W);
+    if (cv.width !== pw) { cv.width = pw; cv.height = ph; strokeC.width = pw; strokeC.height = ph; scale = pw / W; rebuildStrokes(); }
+    render();
+  }
+  // 화면의 한 점(cx, cy: 브라우저 좌표)을 고정한 채로 배율을 바꾼다
+  function zoomAt(z, cx, cy, from) {
+    const st = $('#stage').getBoundingClientRect(), f = from || { z: view.z, x: view.x, y: view.y, cx, cy };
+    const cw0 = fitW * f.z, ch0 = cw0 * H / W;
+    const L0 = (st.width - cw0) / 2 + f.x, T0 = (st.height - ch0) / 2 + f.y;
+    const u = (f.cx - st.left - L0) / cw0, v = (f.cy - st.top - T0) / ch0;
+    view.z = Math.min(ZMAX, Math.max(ZMIN, z));
+    const cw = fitW * view.z, ch = cw * H / W;
+    view.x = (cx - st.left - u * cw) - (st.width - cw) / 2;
+    view.y = (cy - st.top - v * ch) - (st.height - ch) / 2;
+    applyView(false);
+  }
+  function zoomStep(k) { const r = $('#stage').getBoundingClientRect(); zoomAt(view.z * k, r.left + r.width / 2, r.top + r.height / 2); }
+  function zoomFit() { view.z = 1; view.x = 0; view.y = 0; applyView(false); }
+  function syncUndo() {
+    if (!ep) return; const hh = H_();
+    const u = $('#btnUndo'), r = $('#btnRedo');
+    if (u) u.disabled = !hh.u.length; if (r) r.disabled = !hh.r.length;
   }
 
   // ---------- 손·펜 입력 ----------
   function pt(e) { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) / r.width * W, (e.clientY - r.top) / r.height * H]; }
   function cancelDraw() { if (act && act.kind === 'draw') { clearTimeout(act.holdT); act = null; rebuildStrokes(); requestRender(); } }
 
+  function twoTouches() { const [a, b] = [...touches.values()]; return { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2 }; }
   function onDown(e) {
+    // 화면 위에 뜬 버튼들을 누른 것은 그림 입력이 아니다
+    if (e.target !== cv && e.target.id !== 'stage') return;
     closePop();
     if (e.pointerType === 'pen' && !penSeen) { penSeen = true; try { localStorage.setItem('penSeen', '1'); } catch (_) {} }
     const [x, y] = pt(e);
     if (e.pointerType === 'touch') {
-      touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      if (touches.size >= 2) { if (!multi) multi = { t: performance.now(), moved: false, n: 2 }; multi.n = Math.max(multi.n, touches.size); if (act && act.kind === 'draw') cancelDraw(); else act = null; return; }
+      touches.set(e.pointerId, { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY });
+      try { $('#stage').setPointerCapture(e.pointerId); } catch (_) {}
+      if (touches.size >= 2) {
+        if (!multi) { const g = twoTouches(); multi = { t: performance.now(), moved: false, n: 2, d0: g.d, from: { z: view.z, x: view.x, y: view.y, cx: g.cx, cy: g.cy } }; }
+        multi.n = Math.max(multi.n, touches.size);
+        if (act && act.kind === 'draw') cancelDraw(); else act = null;
+        return;
+      }
     }
     if (act) return;
-    try { cv.setPointerCapture(e.pointerId); } catch (_) {}
+    try { $('#stage').setPointerCapture(e.pointerId); } catch (_) {}
     const objMode = tool === 'select' || tool === 'label' || (e.pointerType === 'touch' && penSeen && !fingerDraw);
     if (objMode) startObj(e, x, y); else startDraw(e, x, y);
     e.preventDefault();
@@ -266,8 +313,10 @@ const Ed = (() => {
   }
   function onMove(e) {
     if (e.pointerType === 'touch' && touches.has(e.pointerId)) {
-      const t = touches.get(e.pointerId);
-      if (multi && Math.hypot(e.clientX - t.x, e.clientY - t.y) > 18) multi.moved = true;
+      const t = touches.get(e.pointerId); t.x = e.clientX; t.y = e.clientY;
+      if (multi && Math.hypot(t.x - t.x0, t.y - t.y0) > 12) multi.moved = true;
+      // 두 손가락: 벌리면 확대, 모으면 축소, 같이 움직이면 화면 옮기기
+      if (multi && multi.moved && multi.n === 2 && touches.size === 2) { const g = twoTouches(); zoomAt(multi.from.z * g.d / multi.d0, g.cx, g.cy, multi.from); return; }
     }
     if (!act || act.id !== e.pointerId) return;
     if (act.kind === 'obj') { const [x, y] = pt(e); moveObj(x, y); return; }
@@ -282,7 +331,8 @@ const Ed = (() => {
   function onUp(e) {
     if (e.pointerType === 'touch') {
       touches.delete(e.pointerId);
-      if (!touches.size && multi) { const m = multi; multi = null; if (!m.moved && performance.now() - m.t < 480) (m.n >= 3 ? redo : undo)(); }
+      if (multi && touches.size === 1 && multi.moved) { multi.n = 9; applyView(true); } // 한 손가락만 남으면 더는 확대하지 않음
+      if (!touches.size && multi) { const m = multi; multi = null; if (m.moved) applyView(true); else if (performance.now() - m.t < 480) (m.n >= 3 ? redo : undo)(); }
     }
     if (!act || act.id !== e.pointerId) return;
     const a = act; act = null;
@@ -391,9 +441,6 @@ const Ed = (() => {
       T('이름표', 'label', '낙서에 뜻 붙이기', () => { setTool('label'); toast('낙서 위를 눌러 이름표를 붙이세요'); }, { 'data-tool': 'label' });
       T('막대 인형', 'pose', '막대 인형 놓기', b => popPoses(b));
     }
-    sep();
-    T('취소', 'undo', '실행 취소', () => undo());
-    T('다시', 'redo', '다시 실행', () => redo());
     if (mode === 'f' && tool === 'label') tool = 'pen';
     setTool(tool);
     $$('#modeSeg button').forEach(b => b.classList.toggle('on', b.dataset.mode === mode));
@@ -552,7 +599,7 @@ const Ed = (() => {
     if (i === idx) return;
     await flush(); idx = i; sel = null; act = null; objBar();
     mode = hasFinal(page()) || !hasSketch(page()) ? 'f' : 's';
-    buildToolbar(); rebuildStrokes(); render(); paintStrip();
+    buildToolbar(); rebuildStrokes(); render(); paintStrip(); syncUndo();
   }
   async function pageMenu() {
     const p = page(), n = ep.pages.length;
@@ -567,9 +614,9 @@ const Ed = (() => {
       if (!await confirmBox(`${idx + 1}번 컷을 지울까요?`, '지우기', true)) return;
       ep.pages.splice(idx, 1); if (!ep.pages.length) ep.pages.push(newPage()); idx = Math.min(idx, ep.pages.length - 1);
     }
-    sel = null; objBar(); rebuildStrokes(); render(); await flush(); loadThumbs();
+    sel = null; objBar(); rebuildStrokes(); render(); syncUndo(); await flush(); loadThumbs();
   }
-  async function addPage() { await flush(); ep.pages.splice(idx + 1, 0, newPage()); idx++; sel = null; mode = 'f'; objBar(); buildToolbar(); rebuildStrokes(); render(); await flush(); paintStrip(); $('#stripPages').children[idx].scrollIntoView({ inline: 'nearest', block: 'nearest' }); }
+  async function addPage() { await flush(); ep.pages.splice(idx + 1, 0, newPage()); idx++; sel = null; mode = 'f'; objBar(); buildToolbar(); rebuildStrokes(); render(); syncUndo(); await flush(); paintStrip(); $('#stripPages').children[idx].scrollIntoView({ inline: 'nearest', block: 'nearest' }); }
 
   // ---------- 열기 / 닫기 ----------
   async function open(id) {
@@ -579,15 +626,38 @@ const Ed = (() => {
     idx = 0; sel = null; act = null; thumbs.clear(); hist.clear();
     mode = hasFinal(page()) || !hasSketch(page()) ? 'f' : 's';
     $('#epTitle').value = ep.title;
-    show('editor'); buildToolbar(); objBar(); layout(); paintStrip(); loadThumbs();
+    view.z = 1; view.x = 0; view.y = 0;
+    show('editor'); buildToolbar(); objBar(); layout(); paintStrip(); syncUndo(); loadThumbs();
   }
   async function close() { await flush(); ep = null; App.home(); }
 
   function init() {
     cv = $('#cv'); ctx = cv.getContext('2d'); strokeC = mkCanvas(10, 10); sctx = strokeC.getContext('2d');
-    cv.addEventListener('pointerdown', onDown); cv.addEventListener('pointermove', onMove);
-    cv.addEventListener('pointerup', onUp); cv.addEventListener('pointercancel', onUp);
-    for (const ev of ['touchstart', 'touchmove', 'gesturestart', 'contextmenu', 'selectstart']) cv.addEventListener(ev, e => e.preventDefault(), { passive: false });
+    const stage = $('#stage');
+    stage.addEventListener('pointerdown', onDown); stage.addEventListener('pointermove', onMove);
+    stage.addEventListener('pointerup', onUp); stage.addEventListener('pointercancel', onUp);
+    for (const ev of ['touchstart', 'touchmove', 'gesturestart', 'gesturechange', 'contextmenu', 'selectstart']) stage.addEventListener(ev, e => { if (e.target === cv || e.target === stage) e.preventDefault(); }, { passive: false });
+    // 맥 트랙패드: 두 손가락 벌리기(=ctrl+휠)는 확대, 그냥 휠은 화면 옮기기
+    stage.addEventListener('wheel', e => {
+      e.preventDefault();
+      if (e.ctrlKey || e.metaKey) zoomAt(view.z * Math.exp(-e.deltaY * 0.01), e.clientX, e.clientY);
+      else if (view.z > 1.001) { view.x -= e.deltaX; view.y -= e.deltaY; applyView(false); }
+    }, { passive: false });
+    $('#btnUndo').innerHTML = icon('undo') + '<span>되돌리기</span>'; $('#btnUndo').onclick = undo;
+    $('#btnRedo').innerHTML = icon('redo') + '<span>다시 하기</span>'; $('#btnRedo').onclick = redo;
+    $('#zoomOut').onclick = () => zoomStep(1 / 1.25); $('#zoomIn').onclick = () => zoomStep(1.25); $('#zoomLabel').onclick = zoomFit;
+    // 키보드: ⌘/Ctrl+Z 되돌리기, ⇧+⌘/Ctrl+Z 또는 Ctrl+Y 다시 하기, ⌘/Ctrl +/−/0 확대
+    document.addEventListener('keydown', e => {
+      if (!ep || $('#editor').hidden || !$('#modalWrap').hidden) return;
+      if (/^(INPUT|TEXTAREA)$/.test(document.activeElement && document.activeElement.tagName)) return;
+      const mod = e.metaKey || e.ctrlKey, k = e.key.toLowerCase();
+      if (!mod) return;
+      if (k === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); }
+      else if (k === 'y') { e.preventDefault(); redo(); }
+      else if (k === '=' || k === '+') { e.preventDefault(); zoomStep(1.25); }
+      else if (k === '-') { e.preventDefault(); zoomStep(1 / 1.25); }
+      else if (k === '0') { e.preventDefault(); zoomFit(); }
+    });
     window.addEventListener('resize', () => { if (ep) layout(); });
     Img.setOnLoad(() => { if (ep) requestRender(); });
     $('#btnBack').innerHTML = icon('back'); $('#btnBack').onclick = close;
@@ -598,5 +668,5 @@ const Ed = (() => {
     document.addEventListener('visibilitychange', () => { if (document.hidden && ep) flush(); });
   }
 
-  return { init, open, close, renderPage, thumbOf, flush, newEpisode, get state() { return { ep, idx, mode, tool, sel }; }, _t: { setMode, setTool, addObj, addStampObj, undo, redo, fitShape, setBackground, openRequest, page: () => page() } };
+  return { init, open, close, renderPage, thumbOf, flush, newEpisode, get state() { return { ep, idx, mode, tool, sel }; }, _t: { view, zoomAt, zoomStep, zoomFit, setMode, setTool, addObj, addStampObj, undo, redo, fitShape, setBackground, openRequest, page: () => page() } };
 })();

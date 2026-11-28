@@ -50,6 +50,10 @@
       <button data-mode="f">완성</button>
       <button data-mode="s">낙서</button>
     </div>
+    <div class="undo-pair">
+      <button class="head-tool" id="btnUndo" title="되돌리기 (⌘Z)"></button>
+      <button class="head-tool" id="btnRedo" title="다시 하기 (⇧⌘Z)"></button>
+    </div>
     <div class="grow"></div>
     <button class="btn accent" id="btnAI">제미나이로 요청</button>
     <button class="btn" id="btnExport">저장</button>
@@ -59,6 +63,11 @@
     <main class="stage" id="stage">
       <div id="objBar" class="obj-bar" hidden></div>
       <canvas id="cv"></canvas>
+      <div class="zoom-ctl">
+        <button id="zoomOut" title="축소 (⌘−)" aria-label="축소">−</button>
+        <button id="zoomLabel" title="화면에 맞추기 (⌘0)">100%</button>
+        <button id="zoomIn" title="확대 (⌘+)" aria-label="확대">+</button>
+      </div>
     </main>
   </div>
   <footer class="strip">
