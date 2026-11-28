@@ -2,11 +2,12 @@
 (function (root) {
   const NO_TEXT = '글자, 말풍선, 효과음, 번호, 라벨, 서명은 절대 넣지 마.';
 
+  const DEFAULT_STYLE = 'doodle';
   const STYLES = [
     { key: 'round', name: '동글동글 굵은 선',
       rules: '굵고 일정한 검은 외곽선, 동글동글하고 단순한 형태, 2등신 비율. 면은 흰색 위주에 연한 색 1~2가지를 평면으로만 칠함. 명암, 그라데이션, 질감 없음. 눈은 점이나 짧은 선.' },
-    { key: 'doodle', name: '삐뚤빼뚤 낙서풍',
-      rules: '가늘고 살짝 삐뚤빼뚤한 검은 펜 선, 힘을 뺀 손낙서 느낌. 채색은 거의 없고 볼 터치 정도만. 눈은 점, 형태는 아주 단순하게. 명암, 그라데이션 없음.' },
+    { key: 'doodle', name: '흑백 펜 낙서',
+      rules: '흰 바탕에 검은 펜 선만 쓰는 흑백 낙서 그림체. 선은 중간 굵기로 거의 일정하고, 끝이 둥글며 손으로 그린 듯 살짝 흔들림. 채색, 회색, 명암, 그라데이션 없음. 머리가 큰 2등신, 얼굴은 동그랗고 앞머리는 가운데가 뾰족한 ∧ 모양 두 줄, 귀는 작은 C자. 눈은 작은 검은 점, 입은 아주 작은 선이나 점. 감정은 얼굴보다 머리 주변의 작은 만화 기호(느낌표, 땀방울, 화남 표시, 빙글빙글, 음표, 하트, 말줄임표)로 표현. 몸과 배경은 선 몇 개로만 최소한으로.' },
     { key: 'pastel', name: '가는 선과 연한 색',
       rules: '가늘고 깔끔한 진갈색 선, 연한 파스텔 색을 평면으로 칠함. 부드럽고 차분한 느낌, 2~3등신 비율. 명암은 없거나 한 단계만. 그라데이션 없음.' },
     { key: 'mono', name: '흑백에 포인트 색 하나',
@@ -202,6 +203,6 @@
     ]);
   }
 
-  const api = { STYLES, SHOTS, EMOTIONS, BGS, FOLLOWS, PACKS, characterDesc, styleCompare, styleFromRefs, candidates, sheet, pack, background, cut, fix, gridFor };
+  const api = { DEFAULT_STYLE, STYLES, SHOTS, EMOTIONS, BGS, FOLLOWS, PACKS, characterDesc, styleCompare, styleFromRefs, candidates, sheet, pack, background, cut, fix, gridFor };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Prompts = api;
 })(typeof window !== 'undefined' ? window : globalThis);

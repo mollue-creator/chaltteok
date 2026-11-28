@@ -1,5 +1,5 @@
 // 오프라인에서도 열리게 앱 파일을 보관한다. 새 버전을 올릴 때 VERSION을 바꾼다.
-const VERSION = 'v2';
+const VERSION = 'v4';
 const SHELL = ['./', 'index.html', 'style.css', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-180.png',
   'js/db.js', 'js/prompts.js', 'js/slicer.js', 'js/art.js', 'js/ui.js', 'js/character.js', 'js/editor.js', 'js/app.js'];
 self.addEventListener('install', e => { e.waitUntil(caches.open('shell-' + VERSION).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });

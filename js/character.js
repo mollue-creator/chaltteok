@@ -7,11 +7,23 @@ const CATS = [
   { key: 'bg', name: '배경' }, { key: 'prop', name: '소품' }, { key: 'etc', name: '기타' },
 ];
 const QUADS = ['왼쪽 위', '오른쪽 위', '왼쪽 아래', '오른쪽 아래'];
+// 5×5 표정 시트의 칸 순서대로 붙일 이름 (왼쪽 위부터 오른쪽으로)
+const FACE25 = [
+  '기본', '신남', '걱정', '깜짝', '울음',
+  '화남', '흥', '어질어질', '부끄', '못마땅',
+  '멍', '알아챔', { name: '옆모습 왼쪽', cat: 'angle' }, { name: '옆모습 오른쪽', cat: 'angle' }, { name: '뒷모습', cat: 'angle' },
+  '흥얼흥얼', '웃음', '두근두근', '이불 속', '엎드려 짜증',
+  '꾸벅꾸벅', '궁금', '시무룩', '하트', '진땀',
+].map(n => typeof n === 'string' ? { name: n, cat: 'face' } : n);
 
 async function loadSettings() {
   S = (await DB.get('kv', 'settings')) || { id: 'settings' };
   S.char = S.char || { kind: '사람', selfie: false, body: '2등신', traits: [] };
-  if (!S.styleRules) { S.styleKey = Prompts.STYLES[0].key; S.styleRules = Prompts.STYLES[0].rules; }
+  const def = Prompts.STYLES.find(s => s.key === Prompts.DEFAULT_STYLE);
+  if (!S.styleRules) { S.styleKey = def.key; S.styleRules = def.rules; }
+  // 예전 기본 그림체를 그대로 두었다면 새 기본(흑백 펜 낙서)으로
+  else if (S.styleKey === 'round' && !S.styleCmpId) { S.styleKey = def.key; S.styleRules = def.rules; }
+  else if (S.styleKey && S.styleKey !== 'custom') { const cur = Prompts.STYLES.find(s => s.key === S.styleKey); if (cur) S.styleRules = cur.rules; }
   STAMPS = (await DB.all('stamps')).sort((a, b) => a.created - b.created);
 }
 function saveS() { return DB.put('kv', S); }
@@ -212,7 +224,7 @@ const Char = (() => {
           prompt: () => Prompts.pack(p, S.styleRules, !!S.sheetId, S.char),
           attachments: S.sheetId ? () => attachById(S.sheetId, '캐릭터-시트.jpg') : null, attachLabel: '캐릭터 시트 보내기',
           importLabel: '결과 불러와서 자르기',
-          onImport: f => openSlicer(f, { names: p.items, cat: p.cat }),
+          onImport: f => openSlicer(f, { names: p.items, cat: p.cat, grid: [p.cols, p.rows] }),
         }).el));
     }
     // 직접 정하는 묶음
@@ -226,7 +238,7 @@ const Char = (() => {
         prompt: () => { const it = items(); return it.length ? Prompts.pack({ cat: customState.cat, items: it, frame: customState.cat === 'face' ? '상반신' : '전신' }, S.styleRules, !!S.sheetId, S.char) : '(위 칸에 도장 이름을 먼저 적어 주세요)'; },
         attachments: () => customState.cat !== 'prop' && S.sheetId ? attachById(S.sheetId, '캐릭터-시트.jpg') : Promise.resolve([]), attachLabel: '캐릭터 시트 보내기',
         importLabel: '결과 불러와서 자르기',
-        onImport: f => openSlicer(f, { names: items(), cat: customState.cat }),
+        onImport: f => openSlicer(f, { names: items(), cat: customState.cat, grid: Prompts.gridFor(items().length) }),
       }).el));
     // 배경
     const bin = h('input', { class: 'field', placeholder: '예: 내 방, 사무실 책상, 지하철 안, 카페', maxlength: 60 });
@@ -243,6 +255,15 @@ const Char = (() => {
       }).el));
     packs.append(h('div', { class: 'next-row' }, h('button', { class: 'btn', onclick: async () => { const f = await pickFile(); if (f) openSlicer(f, { names: [], cat: 'etc' }); } }, '가진 그림에서 도장 만들기')));
     el.append(packs);
+    // 이미 가진 표정 시트 (5×5)
+    el.insertBefore(h('div', { class: 'card row' },
+      h('div', { class: 'grow' }, h('h3', {}, '가진 표정 시트로 한 번에 만들기'),
+        h('p', { class: 'help' }, '한 캐릭터의 표정이 5칸 × 5줄로 그려진 그림이 있으면, 25개를 한 번에 도장으로 잘라 이름까지 붙여요. 시트는 캐릭터 시트로도 저장돼요.')),
+      h('button', { class: 'btn accent', onclick: async () => {
+        const f = await pickFile(); if (!f) return;
+        const n = await openSlicer(f, { names: FACE25, cat: 'face', grid: [5, 5], asSheet: true });
+        if (n && S.styleKey !== 'custom') { S.styleKey = 'doodle'; S.styleRules = Prompts.STYLES.find(x => x.key === 'doodle').rules; await saveS(); }
+      } }, '표정 시트 불러오기')), packs);
     return el;
   }
 
@@ -260,21 +281,25 @@ const Char = (() => {
   }
 
   // 자동 자르기 창
-  async function openSlicer(file, { names, cat }) {
+  const GRIDS = [{ key: 'auto', name: '자동' }, { key: '2x2', name: '2×2' }, { key: '3x2', name: '3×2' }, { key: '3x3', name: '3×3' }, { key: '4x4', name: '4×4' }, { key: '5x5', name: '5×5' }];
+  async function openSlicer(file, { names, cat, grid, asSheet }) {
+    names = (names || []).map(n => typeof n === 'string' ? { name: n } : n);
     const src = await blobToCanvas(file, 2048);
     const sctx = src.getContext('2d', { willReadFrequently: true });
     const data = sctx.getImageData(0, 0, src.width, src.height).data;
-    let res, tol = 30, manualMode = false, sel = new Set(), drag = null;
+    let res, tol = 30, manualMode = false, sel = new Set(), drag = null, fill = true, useSheet = !!asSheet;
+    let gridKey = grid ? `${grid[0]}x${grid[1]}` : 'auto';
     const view = h('canvas', { class: 'slice-view' });
     const listEl = h('div', { class: 'slice-list' });
     const info = h('p', { class: 'help' });
     const k = Math.min(1, 900 / src.width); view.width = Math.round(src.width * k); view.height = Math.round(src.height * k);
     const analyze = () => {
-      res = Slicer.analyze(data, src.width, src.height, { tol });
-      res.pieces.forEach((p, i) => { p.name = names[i] || `도장 ${i + 1}`; });
+      const g = gridKey === 'auto' ? null : gridKey.split('x').map(Number);
+      res = Slicer.analyze(data, src.width, src.height, { tol, grid: g });
+      res.pieces.forEach((p, i) => { p.name = (names[i] && names[i].name) || `도장 ${i + 1}`; p.cat = names[i] && names[i].cat; });
       sel = new Set(); paint();
     };
-    const pieceCanvas = p => { const c = Slicer.cut(data, res, p); const cv = mkCanvas(c.w, c.h); cv.getContext('2d').putImageData(new ImageData(c.rgba, c.w, c.h), 0, 0); return cv; };
+    const pieceCanvas = p => { const c = Slicer.cut(data, res, p, 6, fill); const cv = mkCanvas(c.w, c.h); cv.getContext('2d').putImageData(new ImageData(c.rgba, c.w, c.h), 0, 0); return cv; };
     function paint() {
       const ctx = view.getContext('2d'); ctx.clearRect(0, 0, view.width, view.height); ctx.drawImage(src, 0, 0, view.width, view.height);
       res.pieces.forEach((p, i) => {
@@ -291,7 +316,7 @@ const Char = (() => {
         listEl.append(h('div', { class: 'slice-item' + (sel.has(p) ? ' on' : '') }, h('b', {}, String(i + 1)), cv, inp));
       });
       const want = names.length;
-      info.textContent = `${res.pieces.length}개로 나눴어요.` + (want && want !== res.pieces.length ? ` 요청한 것은 ${want}개예요. 그림에서 조각을 눌러 합치거나 지우고, 빠진 것은 "직접 범위 그리기"로 추가하세요.` : ' 이름이 맞는지 확인하세요.');
+      info.textContent = `${res.pieces.length}개로 나눴어요.` + (want && want !== res.pieces.length ? ` 요청한 것은 ${want}개예요. 그림이 칸에 맞춰 반듯하게 놓여 있다면 아래 "나누기"에서 칸 수를 골라 보세요. 그래도 틀리면 조각을 눌러 합치거나 빼고, 빠진 것은 "직접 범위 그리기"로 추가하세요.` : ' 이름이 맞는지 확인하세요.');
       mergeBtn.disabled = sel.size < 2; delBtn.disabled = sel.size < 1;
     }
     const pt = e => { const r = view.getBoundingClientRect(); return [(e.clientX - r.left) / r.width * src.width, (e.clientY - r.top) / r.height * src.height]; };
@@ -324,8 +349,11 @@ const Char = (() => {
       info,
       h('div', { class: 'slice-wrap' }, h('div', { class: 'slice-left' }, view,
         h('div', { class: 'slice-tools' }, mergeBtn, delBtn, manBtn),
+        h('div', { class: 'f-row' }, h('label', {}, '나누기'), chips(GRIDS, gridKey, v => { gridKey = v; analyze(); })),
         h('div', { class: 'f-row' }, h('label', {}, '바탕 지우기'), chips([{ key: 18, name: '약하게' }, { key: 30, name: '보통' }, { key: 48, name: '강하게' }], tol, v => { tol = v; analyze(); })),
-        h('div', { class: 'f-row' }, h('label', {}, '종류'), chips(CATS.filter(c => c.key !== 'bg'), curCat, v => { curCat = v; }))),
+        h('label', { class: 'check' }, h('input', Object.assign({ type: 'checkbox', onchange: e => { fill = e.target.checked; paint(); } }, fill ? { checked: true } : {})), '선 안쪽을 흰색으로 채우기 (색 있는 배경 위에서 머리카락 등이 비치지 않게)'),
+        h('label', { class: 'check' }, h('input', Object.assign({ type: 'checkbox', onchange: e => { useSheet = e.target.checked; } }, useSheet ? { checked: true } : {})), '이 그림을 캐릭터 시트로도 쓰기 (제미나이 요청에 자동 첨부)'),
+        names.some(n => n.cat) ? null : h('div', { class: 'f-row' }, h('label', {}, '종류'), chips(CATS.filter(c => c.key !== 'bg'), curCat, v => { curCat = v; }))),
         listEl),
     ], buttons: [{ label: '취소', value: null }, { label: '도장으로 저장', value: 'save', kind: 'accent' }] });
     if (r !== 'save') return;
@@ -334,8 +362,9 @@ const Char = (() => {
       const m = Math.max(cv.width, cv.height);
       if (m > 900) { const s = 900 / m, c2 = mkCanvas(Math.round(cv.width * s), Math.round(cv.height * s)); c2.getContext('2d').drawImage(cv, 0, 0, c2.width, c2.height); cv = c2; }
       const imageId = await Img.save(await canvasBlob(cv, 'image/png'));
-      await addStamp({ cat: curCat, name: (p.name || '도장').trim() || '도장', imageId, w: cv.width, h: cv.height });
+      await addStamp({ cat: p.cat || curCat, name: (p.name || '도장').trim() || '도장', imageId, w: cv.width, h: cv.height });
     }
+    if (useSheet) { S.sheetId = await Img.save(await canvasBlob(src, 'image/jpeg', 0.92)); await saveS(); }
     toast(`도장 ${res.pieces.length}개를 저장했어요`);
     if (!$('#char').hidden) render();
     return res.pieces.length;

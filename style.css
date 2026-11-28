@@ -233,3 +233,17 @@ input[type=range] { width: 100%; accent-color: var(--ink); }
   .ep-title { flex-basis: 90px; }
   .stamp-grid.small { grid-template-columns: repeat(3, 84px); }
 }
+
+/* 색 판 · 배경 · 올가미 */
+.pop-color.sm { width: 34px; height: 34px; }
+.palette { display: grid; grid-template-columns: repeat(5, 34px); gap: 8px; }
+.color-pop { min-width: 0; }
+.pick-own { display: flex; align-items: center; gap: 10px; font-size: 14px; cursor: pointer; }
+.color-input { width: 40px; height: 40px; padding: 0; border: none; border-radius: 50%; background: none; cursor: pointer; }
+.color-input::-webkit-color-swatch-wrapper { padding: 0; }
+.color-input::-webkit-color-swatch { border: 1.5px solid var(--line); border-radius: 50%; }
+.pick-own.tiny .color-input { width: 34px; height: 34px; }
+.pop-row.wide { max-width: 300px; }
+.bg-pop { width: 320px; }
+.check.strong { font-weight: 600; padding: 8px 10px; background: #fff; border-radius: 12px; }
+.bar-note { align-self: center; font-size: 13px; color: #666; padding: 0 8px; white-space: nowrap; }

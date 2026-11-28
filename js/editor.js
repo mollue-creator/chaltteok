@@ -1,16 +1,30 @@
 // 컷 편집기: 낙서 / 완성 두 층, 펜, 도장, 말풍선, 만화 기호, 제미나이 요청, 저장
 const Ed = (() => {
   const W = 1080, H = 1350, INK = Art.INK;
-  const COLORS = [INK, '#8a8a8a', '#ffffff', '#FF5C39', '#FF8FA3', '#FFC94D', '#7CC97B', '#6FB6FF', '#B58CFF'];
-  const SIZES = { pen: [3, 6, 10, 16], eraser: [20, 40, 80] };
+  // 색 판: 줄마다 같은 계열을 진한 것부터 연한 것까지
+  const PALETTE = [
+    [INK, '#4a4a4a', '#8a8a8a', '#c4c4c4', '#ffffff'],
+    ['#D7263D', '#FF5C39', '#FF8A65', '#FFB4A2', '#FFE0D6'],
+    ['#E0479E', '#FF6FAE', '#FF9EC4', '#FFC7DD', '#FFE6F0'],
+    ['#E09400', '#FFB020', '#FFC94D', '#FFE08A', '#FFF3C4'],
+    ['#2E8B57', '#4CB050', '#7CC97B', '#B5E3A8', '#E2F5DA'],
+    ['#1F5FD1', '#3E8EF7', '#6FB6FF', '#A8D4FF', '#DCEEFF'],
+    ['#6A3FC8', '#8F63F0', '#B58CFF', '#D5BEFF', '#EEE5FF'],
+    ['#7A4A2A', '#A86B3C', '#C99A6B', '#E3C7A3', '#F5E8D6'],
+  ];
+  const SIZES = { pen: [3, 6, 10, 16], paint: [24, 44, 80], eraser: [20, 40, 80] };
+  const PAPERS = ['#ffffff', '#FBF8F1', '#F6F1E6', '#FFF4E8', '#FFEDEF', '#F2F7EC', '#EAF3FB', '#F1EEFA', '#F4F4F4', '#2A2A2A'];
+  const PATTERNS = [{ key: 'none', name: '없음' }, { key: 'grid', name: '모눈' }, { key: 'lines', name: '줄 노트' }, { key: 'dots', name: '점' }];
 
   let ep = null, idx = 0, mode = 'f', tool = 'pen', color = INK;
-  const size = { pen: 6, eraser: 40 };
+  const size = { pen: 6, paint: 44, eraser: 40 };
+  let recent = (() => { try { return JSON.parse(localStorage.getItem('recentColors') || '[]'); } catch (_) { return []; } })();
+  let ls = null; // 올가미로 고른 것 { idx: 선 번호들, objs: 물체 id들, box, path }
   let smoothing = 5, pressure = true, fingerDraw = false;
   let penSeen = (() => { try { return localStorage.getItem('penSeen') === '1'; } catch (_) { return false; } })();
   let sel = null, act = null, multi = null, lastTap = null;
   const touches = new Map(), hist = new Map(), thumbs = new Map(), fontAsked = new Set();
-  let cv, ctx, strokeC, sctx, scale = 1, raf = 0, saveTimer = 0;
+  let cv, ctx, strokeC, sctx, paintC, pctx, scale = 1, raf = 0, saveTimer = 0, bgAll = true;
 
   const page = () => ep.pages[idx];
   const layerStrokes = (p = page()) => mode === 's' ? p.sketch : p.strokes;
@@ -27,7 +41,7 @@ const Ed = (() => {
   }
 
   // ---------- 선 그리기 ----------
-  function sw(st, p) { return st.tool === 'eraser' || !st.pr ? st.size : st.size * Math.max(0.35, 0.5 + p); }
+  function sw(st, p) { return st.tool !== 'pen' || !st.pr ? st.size : st.size * Math.max(0.35, 0.5 + p); }
   function setup(c, st) {
     c.lineCap = 'round'; c.lineJoin = 'round'; c.strokeStyle = c.fillStyle = st.color;
     c.globalCompositeOperation = st.tool === 'eraser' ? 'destination-out' : 'source-over';
@@ -44,16 +58,34 @@ const Ed = (() => {
     c.beginPath(); c.moveTo((P[n - 2][0] + P[n - 1][0]) / 2, (P[n - 2][1] + P[n - 1][1]) / 2); c.lineTo(P[n - 1][0], P[n - 1][1]);
     c.lineWidth = sw(st, P[n - 1][2]); c.stroke();
   }
+  const liveCtxs = st => st.tool === 'paint' ? [pctx] : st.tool === 'eraser' ? [sctx, pctx] : [sctx];
   function drawStroke(c, st) {
     setup(c, st);
     for (let k = 1; k < st.pts.length; k++) seg(c, st, k);
     tail(c, st);
     c.globalCompositeOperation = 'source-over';
   }
+  // 펜 선은 선 층, 색칠은 그 아래 색 층, 지우개는 두 층 모두에서 지운다
+  function drawStrokeTo(lineCtx, paintCtx, st) {
+    if (st.tool === 'paint') drawStroke(paintCtx, st);
+    else if (st.tool === 'eraser') { drawStroke(lineCtx, st); drawStroke(paintCtx, st); }
+    else drawStroke(lineCtx, st);
+  }
   function rebuildStrokes() {
-    sctx.setTransform(1, 0, 0, 1, 0, 0); sctx.clearRect(0, 0, strokeC.width, strokeC.height);
-    sctx.setTransform(scale, 0, 0, scale, 0, 0);
-    for (const st of layerStrokes()) drawStroke(sctx, st);
+    for (const [c, x] of [[strokeC, sctx], [paintC, pctx]]) { x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, c.width, c.height); x.setTransform(scale, 0, 0, scale, 0, 0); }
+    for (const st of layerStrokes()) drawStrokeTo(sctx, pctx, st);
+  }
+  // 종이색과 무늬
+  function drawPaper(c, p) {
+    const bg = (mode === 's' && c === ctx) ? null : p.bg;
+    c.fillStyle = (bg && bg.color) || '#fff'; c.fillRect(0, 0, W, H);
+    const pat = bg && bg.pattern; if (!pat || pat === 'none') return;
+    const dark = bg.color === '#2A2A2A';
+    c.save(); c.strokeStyle = c.fillStyle = dark ? 'rgba(255,255,255,.16)' : 'rgba(60,50,40,.14)'; c.lineWidth = 2;
+    if (pat === 'grid') { c.beginPath(); for (let x = 54; x < W; x += 54) { c.moveTo(x, 0); c.lineTo(x, H); } for (let y = 54; y < H; y += 54) { c.moveTo(0, y); c.lineTo(W, y); } c.stroke(); }
+    if (pat === 'lines') { c.beginPath(); for (let y = 120; y < H; y += 72) { c.moveTo(0, y); c.lineTo(W, y); } c.stroke(); }
+    if (pat === 'dots') { for (let y = 45; y < H; y += 54) for (let x = 45; x < W; x += 54) { c.beginPath(); c.arc(x, y, 3.2, 0, 7); c.fill(); } }
+    c.restore();
   }
 
   // 잠깐 멈추면 직선·동그라미로 정리
@@ -101,11 +133,11 @@ const Ed = (() => {
   function render() {
     raf = 0; if (!ep) return;
     const p = page(), [imgs, tops] = drawOrder(p, mode);
-    ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height);
-    ctx.setTransform(scale, 0, 0, scale, 0, 0); imgs.forEach(o => drawObj(ctx, o));
-    ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.drawImage(strokeC, 0, 0);
+    ctx.setTransform(scale, 0, 0, scale, 0, 0); drawPaper(ctx, p); imgs.forEach(o => drawObj(ctx, o));
+    ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.drawImage(paintC, 0, 0); ctx.drawImage(strokeC, 0, 0);
     ctx.setTransform(scale, 0, 0, scale, 0, 0); tops.forEach(o => drawObj(ctx, o));
     if (sel) drawSelection(sel);
+    if (ls || (act && act.kind === 'lassoDraw')) drawLasso();
   }
   function requestRender() { if (!raf) raf = requestAnimationFrame(render); }
 
@@ -114,11 +146,13 @@ const Ed = (() => {
     const l = what === 'sketch' ? 's' : 'f', os = layerObjs(p, l);
     await Promise.all(os.filter(o => o.type === 'image').map(o => Img.get(o.imageId)));
     if (document.fonts) await Promise.all(os.filter(o => o.type === 'bubble').map(o => document.fonts.load(`700 20px "${o.font || 'Gaegu'}"`, o.text || '가').catch(() => {})));
-    x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
     const sc = mkCanvas(c.width, c.height), sx = sc.getContext('2d'); sx.setTransform(s, 0, 0, s, 0, 0);
-    for (const st of (l === 's' ? p.sketch : p.strokes)) drawStroke(sx, st);
-    x.setTransform(s, 0, 0, s, 0, 0); os.filter(o => o.type === 'image').forEach(o => drawObj(x, o));
-    x.setTransform(1, 0, 0, 1, 0, 0); x.drawImage(sc, 0, 0);
+    const pc = mkCanvas(c.width, c.height), px = pc.getContext('2d'); px.setTransform(s, 0, 0, s, 0, 0);
+    for (const st of (l === 's' ? p.sketch : p.strokes)) drawStrokeTo(sx, px, st);
+    x.setTransform(s, 0, 0, s, 0, 0);
+    if (l === 'f') drawPaper(x, p); else { x.fillStyle = '#fff'; x.fillRect(0, 0, W, H); }
+    os.filter(o => o.type === 'image').forEach(o => drawObj(x, o));
+    x.setTransform(1, 0, 0, 1, 0, 0); x.drawImage(pc, 0, 0); x.drawImage(sc, 0, 0);
     x.setTransform(s, 0, 0, s, 0, 0); os.filter(o => o.type !== 'image').forEach(o => drawObj(x, o));
     return c;
   }
@@ -164,11 +198,106 @@ const Ed = (() => {
     return null;
   }
 
+  // ---------- 올가미 ----------
+  function inPoly(P, x, y) {
+    let c = false;
+    for (let i = 0, j = P.length - 1; i < P.length; j = i++) {
+      const [xi, yi] = P[i], [xj, yj] = P[j];
+      if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) c = !c;
+    }
+    return c;
+  }
+  function strokeBox(st) {
+    let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9; const r = st.size / 2;
+    for (const [x, y] of st.pts) { x0 = Math.min(x0, x - r); y0 = Math.min(y0, y - r); x1 = Math.max(x1, x + r); y1 = Math.max(y1, y + r); }
+    return [x0, y0, x1, y1];
+  }
+  function lsBox() {
+    let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    const add = b => { x0 = Math.min(x0, b[0]); y0 = Math.min(y0, b[1]); x1 = Math.max(x1, b[2]); y1 = Math.max(y1, b[3]); };
+    const L = layerStrokes();
+    for (const i of ls.idx) if (L[i] && L[i].tool !== 'eraser') add(strokeBox(L[i]));
+    for (const o of lsObjs()) add([o.x, o.y, o.x + o.w, o.y + o.h]);
+    if (x0 > x1) for (const i of ls.idx) if (L[i]) add(strokeBox(L[i]));
+    ls.box = { x: x0 - 10, y: y0 - 10, w: x1 - x0 + 20, h: y1 - y0 + 20 };
+  }
+  const lsObjs = () => page().objects.filter(o => ls.objs.includes(o.id));
+  // 선은 점의 절반 이상, 물체는 가운데가 올가미 안에 있으면 고른다
+  function lsPick(path) {
+    requestRender();
+    if (path.length < 6) { ls = null; objBar(); return; }
+    const L = layerStrokes(), idxs = [];
+    L.forEach((st, i) => { const n = st.pts.filter(([x, y]) => inPoly(path, x, y)).length; if (n * 2 >= st.pts.length) idxs.push(i); });
+    const objs = layerObjs(page(), mode).filter(o => !o.bg && inPoly(path, o.x + o.w / 2, o.y + o.h / 2)).map(o => o.id);
+    if (!idxs.some(i => L[i].tool !== 'eraser') && !objs.length) { ls = null; objBar(); toast('올가미 안에 고를 것이 없어요'); return; }
+    ls = { idx: idxs, objs }; lsBox(); objBar();
+  }
+  function lsHandle() { const b = ls.box; return [b.x + b.w, b.y + b.h]; }
+  function lsGrab(x, y) {
+    const [hx, hy] = lsHandle(); if (Math.hypot(x - hx, y - hy) < 46) return 'resize';
+    const b = ls.box; return x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h ? 'move' : null;
+  }
+  function lsOrig() { const L = layerStrokes(); return { strokes: ls.idx.map(i => L[i]), objs: clone(lsObjs()), box: Object.assign({}, ls.box) }; }
+  // 원본에서 새로 계산한다 (선 기록은 바꾸지 않고 새 선으로 갈아 끼워야 실행 취소가 된다)
+  function lsApply(orig, f) {
+    const L = layerStrokes();
+    ls.idx.forEach((i, k) => { const s = orig.strokes[k]; L[i] = Object.assign({}, s, { size: rd(s.size * f.k), pts: s.pts.map(([x, y, pv]) => [rd(f.x(x)), rd(f.y(y)), pv]) }); });
+    const os = page().objects;
+    for (const o0 of orig.objs) {
+      const o = os.find(q => q.id === o0.id); if (!o) continue;
+      Object.assign(o, { x: f.x(o0.x), y: f.y(o0.y), w: o0.w * f.k, h: o0.h * f.k });
+      if (o0.tx != null) { o.tx = f.x(o0.tx); o.ty = f.y(o0.ty); }
+      if (o0.fontSize) o.fontSize = o0.fontSize * f.k;
+    }
+    const b = orig.box; ls.box = { x: f.x(b.x), y: f.y(b.y), w: b.w * f.k, h: b.h * f.k };
+    rebuildStrokes(); requestRender();
+  }
+  function lsMove(x, y) {
+    const a = act, dx = x - a.ox, dy = y - a.oy, b = a.orig.box;
+    if (!a.moved) { if (Math.hypot(dx, dy) < 5) return; pushUndo(); a.moved = true; }
+    if (a.drag === 'move') lsApply(a.orig, { k: 1, x: v => v + dx, y: v => v + dy });
+    else {
+      const k = Math.max(0.15, Math.min(8, Math.max((x - b.x) / b.w, (y - b.y) / b.h)));
+      lsApply(a.orig, { k, x: v => b.x + (v - b.x) * k, y: v => b.y + (v - b.y) * k });
+    }
+  }
+  function lsRecolor(c) {
+    pushUndo(); const L = layerStrokes();
+    for (const i of ls.idx) if (L[i] && L[i].tool !== 'eraser') L[i] = Object.assign({}, L[i], { color: c });
+    for (const o of lsObjs()) if (o.type === 'sticker') o.color = c;
+    rebuildStrokes(); requestRender(); scheduleSave();
+  }
+  function lsDelete() {
+    pushUndo(); const set = new Set(ls.idx), p = page();
+    if (mode === 's') p.sketch = p.sketch.filter((_, i) => !set.has(i)); else p.strokes = p.strokes.filter((_, i) => !set.has(i));
+    p.objects = p.objects.filter(o => !ls.objs.includes(o.id));
+    ls = null; objBar(); rebuildStrokes(); requestRender(); scheduleSave();
+  }
+  function lsDuplicate() {
+    pushUndo(); const L = layerStrokes(), p = page(), d = 40, n0 = L.length, newIds = [];
+    for (const i of ls.idx) { const s = L[i]; L.push(Object.assign({}, s, { pts: s.pts.map(([x, y, pv]) => [x + d, y + d, pv]) })); }
+    for (const o of lsObjs()) { const c = clone(o); c.id = 'o_' + uid(); c.x += d; c.y += d; if (c.tx != null) { c.tx += d; c.ty += d; } p.objects.push(c); newIds.push(c.id); }
+    ls = { idx: ls.idx.map((_, k) => n0 + k), objs: newIds }; lsBox(); objBar(); rebuildStrokes(); requestRender(); scheduleSave();
+  }
+  function drawLasso() {
+    ctx.save(); ctx.setLineDash([12, 8]); ctx.lineWidth = 3; ctx.strokeStyle = '#2F6BFF';
+    if (act && act.kind === 'lassoDraw') {
+      ctx.beginPath(); act.path.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); ctx.closePath();
+      ctx.fillStyle = 'rgba(47,107,255,.07)'; ctx.fill(); ctx.stroke();
+    }
+    if (ls && ls.box) {
+      const b = ls.box; ctx.fillStyle = 'rgba(47,107,255,.06)'; ctx.fillRect(b.x, b.y, b.w, b.h); ctx.strokeRect(b.x, b.y, b.w, b.h);
+      ctx.setLineDash([]); const [hx, hy] = lsHandle();
+      ctx.beginPath(); ctx.arc(hx, hy, 17, 0, 7); ctx.fillStyle = '#fff'; ctx.fill(); ctx.lineWidth = 4; ctx.stroke();
+    }
+    ctx.restore();
+  }
+
   // ---------- 실행 취소 ----------
   function H_(p = page()) { if (!hist.has(p.id)) hist.set(p.id, { u: [], r: [] }); return hist.get(p.id); }
-  const snap = p => ({ sketch: p.sketch.slice(), strokes: p.strokes.slice(), objects: clone(p.objects) });
+  const snap = p => ({ sketch: p.sketch.slice(), strokes: p.strokes.slice(), objects: clone(p.objects), bg: p.bg ? clone(p.bg) : null });
   function pushUndo() { const hh = H_(); hh.u.push(snap(page())); if (hh.u.length > 60) hh.u.shift(); hh.r.length = 0; syncUndo(); }
-  function restore(s) { const p = page(); p.sketch = s.sketch; p.strokes = s.strokes; p.objects = s.objects; sel = null; rebuildStrokes(); objBar(); requestRender(); scheduleSave(); syncUndo(); }
+  function restore(s) { const p = page(); p.sketch = s.sketch; p.strokes = s.strokes; p.objects = s.objects; p.bg = s.bg; sel = null; ls = null; rebuildStrokes(); objBar(); requestRender(); scheduleSave(); syncUndo(); }
   function undo() { const hh = H_(); if (!hh.u.length) return toast('더 되돌릴 것이 없어요'); hh.r.push(snap(page())); restore(hh.u.pop()); }
   function redo() { const hh = H_(); if (!hh.r.length) return; hh.u.push(snap(page())); restore(hh.r.pop()); }
 
@@ -183,7 +312,7 @@ const Ed = (() => {
 
   // ---------- 화면 맞춤 ----------
   // view.z = 확대 배율(1 = 화면에 꽉 맞춤), view.x/y = 가운데에서 옮긴 거리(화면 px)
-  const view = { z: 1, x: 0, y: 0 }, ZMIN = 1, ZMAX = 6, MAXPX = 2160;
+  const view = { z: 1, x: 0, y: 0 }, ZMIN = 0.5, ZMAX = 6, MAXPX = 2160;
   let fitW = 300, sharpT = 0;
   function layout() {
     if (!ep) return;
@@ -196,8 +325,9 @@ const Ed = (() => {
     const st = $('#stage'), sw_ = st.clientWidth, sh = st.clientHeight;
     view.z = Math.min(ZMAX, Math.max(ZMIN, view.z));
     const cw = fitW * view.z, ch = cw * H / W;
-    if (view.z <= 1.001) { view.x = 0; view.y = 0; }
-    else { view.x = Math.max(-cw / 2, Math.min(cw / 2, view.x)); view.y = Math.max(-ch / 2, Math.min(ch / 2, view.y)); }
+    // 어느 배율에서든 자유롭게 옮기되, 그림이 화면 밖으로 완전히 사라지지는 않게 (100px은 남긴다)
+    const lx = Math.max(0, cw / 2 + sw_ / 2 - 100), ly = Math.max(0, ch / 2 + sh / 2 - 100);
+    view.x = Math.max(-lx, Math.min(lx, view.x)); view.y = Math.max(-ly, Math.min(ly, view.y));
     cv.style.width = cw + 'px'; cv.style.height = ch + 'px';
     cv.style.left = ((sw_ - cw) / 2 + view.x) + 'px'; cv.style.top = ((sh - ch) / 2 + view.y) + 'px';
     const zl = $('#zoomLabel'); if (zl) zl.textContent = Math.round(view.z * 100) + '%';
@@ -207,7 +337,7 @@ const Ed = (() => {
   function sharpen() {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const pw = Math.round(Math.min(fitW * view.z * dpr, MAXPX)), ph = Math.round(pw * H / W);
-    if (cv.width !== pw) { cv.width = pw; cv.height = ph; strokeC.width = pw; strokeC.height = ph; scale = pw / W; rebuildStrokes(); }
+    if (cv.width !== pw) { cv.width = pw; cv.height = ph; strokeC.width = paintC.width = pw; strokeC.height = paintC.height = ph; scale = pw / W; rebuildStrokes(); }
     render();
   }
   // 화면의 한 점(cx, cy: 브라우저 좌표)을 고정한 채로 배율을 바꾼다
@@ -253,6 +383,16 @@ const Ed = (() => {
     }
     if (act) return;
     try { $('#stage').setPointerCapture(e.pointerId); } catch (_) {}
+    // 올가미로 고른 것: 상자 안이나 손잡이를 잡으면 (펜이든 손가락이든) 옮기거나 크기를 바꾼다
+    if (ls) {
+      const g = lsGrab(x, y);
+      if (g) { act = { id: e.pointerId, kind: 'ls', drag: g, ox: x, oy: y, moved: false, orig: lsOrig() }; e.preventDefault(); return; }
+      if (!(e.pointerType === 'touch' && penSeen && !fingerDraw && tool === 'lasso')) { ls = null; objBar(); requestRender(); }
+    }
+    if (tool === 'lasso' && !(e.pointerType === 'touch' && penSeen && !fingerDraw)) {
+      sel = null; ls = null; objBar();
+      act = { id: e.pointerId, kind: 'lassoDraw', path: [[x, y]] }; requestRender(); e.preventDefault(); return;
+    }
     const objMode = tool === 'select' || tool === 'label' || (e.pointerType === 'touch' && penSeen && !fingerDraw);
     if (objMode) startObj(e, x, y); else startDraw(e, x, y);
     e.preventDefault();
@@ -262,7 +402,9 @@ const Ed = (() => {
     if (!drag) { o = hitObj(x, y); drag = o ? 'move' : null; }
     if (!o) {
       sel = null; objBar(); requestRender();
-      if (tool === 'label' && mode === 's') addLabel(x, y);
+      if (tool === 'label' && mode === 's') { addLabel(x, y); return; }
+      // 빈 곳을 손가락(또는 고르기 도구)으로 끌면 화면을 옮긴다
+      act = { id: e.pointerId, kind: 'pan', cx: e.clientX, cy: e.clientY, vx: view.x, vy: view.y };
       return;
     }
     const now = performance.now();
@@ -288,8 +430,8 @@ const Ed = (() => {
   }
   function startDraw(e, x, y) {
     sel = null; objBar();
-    const er = tool === 'eraser', pv = e.pointerType === 'pen' ? Math.max(0.05, e.pressure || 0.5) : 0.5;
-    const st = { tool: er ? 'eraser' : 'pen', color, size: er ? size.eraser : size.pen, pr: pressure && e.pointerType === 'pen', pts: [[rd(x), rd(y), rd(pv)]] };
+    const t = tool === 'eraser' || tool === 'paint' ? tool : 'pen', pv = e.pointerType === 'pen' ? Math.max(0.05, e.pressure || 0.5) : 0.5;
+    const st = { tool: t, color, size: size[t], pr: pressure && e.pointerType === 'pen' && t === 'pen', pts: [[rd(x), rd(y), rd(pv)]] };
     act = { id: e.pointerId, kind: 'draw', st, sx: x, sy: y, rx: x, ry: y, hx: x, hy: y, holdT: 0, snapped: false };
     armHold();
   }
@@ -309,7 +451,7 @@ const Ed = (() => {
     const last = st.pts[st.pts.length - 1];
     if (Math.hypot(a.sx - last[0], a.sy - last[1]) < 1.2) return;
     st.pts.push([rd(a.sx), rd(a.sy), rd(pv)]);
-    setup(sctx, st); seg(sctx, st, st.pts.length - 1);
+    for (const c of liveCtxs(st)) { setup(c, st); seg(c, st, st.pts.length - 1); }
   }
   function onMove(e) {
     if (e.pointerType === 'touch' && touches.has(e.pointerId)) {
@@ -319,33 +461,42 @@ const Ed = (() => {
       if (multi && multi.moved && multi.n === 2 && touches.size === 2) { const g = twoTouches(); zoomAt(multi.from.z * g.d / multi.d0, g.cx, g.cy, multi.from); return; }
     }
     if (!act || act.id !== e.pointerId) return;
+    if (act.kind === 'pan') { view.x = act.vx + e.clientX - act.cx; view.y = act.vy + e.clientY - act.cy; applyView(false); return; }
     if (act.kind === 'obj') { const [x, y] = pt(e); moveObj(x, y); return; }
+    if (act.kind === 'lassoDraw') { const [x, y] = pt(e), l = act.path[act.path.length - 1]; if (Math.hypot(x - l[0], y - l[1]) > 4) { act.path.push([x, y]); requestRender(); } return; }
+    if (act.kind === 'ls') { const [x, y] = pt(e); lsMove(x, y); return; }
     if (act.snapped) return;
     const evs = (e.getCoalescedEvents && e.getCoalescedEvents().length) ? e.getCoalescedEvents() : [e];
     for (const ev of evs) { const [x, y] = pt(ev); addPoint(x, y, e.pointerType === 'pen' ? Math.max(0.05, ev.pressure || 0.5) : 0.5); }
     const [x, y] = pt(e);
     if (Math.hypot(x - act.hx, y - act.hy) > 9) { act.hx = x; act.hy = y; armHold(); }
-    sctx.globalCompositeOperation = 'source-over';
+    sctx.globalCompositeOperation = pctx.globalCompositeOperation = 'source-over';
     requestRender();
   }
   function onUp(e) {
     if (e.pointerType === 'touch') {
       touches.delete(e.pointerId);
-      if (multi && touches.size === 1 && multi.moved) { multi.n = 9; applyView(true); } // 한 손가락만 남으면 더는 확대하지 않음
-      if (!touches.size && multi) { const m = multi; multi = null; if (m.moved) applyView(true); else if (performance.now() - m.t < 480) (m.n >= 3 ? redo : undo)(); }
+      if (multi && touches.size === 1 && multi.moved) { // 한 손가락만 남으면 그 손가락으로 계속 옮기기
+        multi.n = 9; const [id, t] = [...touches.entries()][0];
+        act = { id, kind: 'pan', cx: t.x, cy: t.y, vx: view.x, vy: view.y };
+      }
+      if (!touches.size && multi) { const m = multi; multi = null; if (m.moved) { if (!act || act.kind !== 'pan') applyView(true); } else if (performance.now() - m.t < 480) (m.n >= 3 ? redo : undo)(); }
     }
     if (!act || act.id !== e.pointerId) return;
     const a = act; act = null;
+    if (a.kind === 'pan') { applyView(true); return; }
     if (a.kind === 'obj') { if (a.moved) scheduleSave(); return; }
+    if (a.kind === 'lassoDraw') { lsPick(a.path); return; }
+    if (a.kind === 'ls') { if (a.moved) scheduleSave(); return; }
     clearTimeout(a.holdT);
     const st = a.st;
     if (e.type === 'pointercancel') { rebuildStrokes(); requestRender(); return; }
     if (!a.snapped) {
       act = a; const pv = st.pts[st.pts.length - 1][2];
       for (let i = 0; i < 4; i++) addPoint(a.rx, a.ry, pv); // 보정으로 뒤처진 끝을 따라잡는다
-      act = null; setup(sctx, st); tail(sctx, st);
+      act = null; for (const c of liveCtxs(st)) { setup(c, st); tail(c, st); }
     }
-    sctx.globalCompositeOperation = 'source-over';
+    sctx.globalCompositeOperation = pctx.globalCompositeOperation = 'source-over';
     pushUndo(); layerStrokes().push(st); requestRender(); scheduleSave();
   }
 
@@ -397,6 +548,12 @@ const Ed = (() => {
   // 고른 물체 위에 뜨는 버튼 줄
   function objBar() {
     const bar = $('#objBar'); bar.innerHTML = '';
+    if (ls) {
+      const b = (label, fn, cls = '') => h('button', { class: 'btn small ' + cls, onclick: fn }, label);
+      bar.append(h('span', { class: 'bar-note' }, '고른 것을 끌어 옮기고, 모서리 동그라미로 크기를 바꿔요'),
+        b('색 바꾸기', e => popColor(e.currentTarget, c => lsRecolor(c))), b('복제', lsDuplicate), b('다 고르기 풀기', () => { ls = null; objBar(); requestRender(); }), b('삭제', lsDelete, 'danger'));
+      bar.hidden = false; return;
+    }
     if (!sel) { bar.hidden = true; return; }
     const o = sel, btn = (label, fn) => h('button', { class: 'btn small', onclick: fn }, label);
     const ch = fn => () => { pushUndo(); fn(); requestRender(); scheduleSave(); };
@@ -414,10 +571,10 @@ const Ed = (() => {
   }
 
   // ---------- 도구 막대 ----------
-  function setTool(t) { tool = t; $$('#toolbar .tool[data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === t)); paintSizeDot(); }
+  function setTool(t) { if (t !== tool && ls && t !== 'lasso') { ls = null; objBar(); requestRender(); } tool = t; $$('#toolbar .tool[data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === t)); paintSizeDot(); }
   function paintSizeDot() {
     const d = $('#toolbar .size-dot'); if (!d) return;
-    const s = tool === 'eraser' ? size.eraser / 4 : size.pen; d.style.width = d.style.height = Math.max(4, Math.min(22, s * 1.4)) + 'px';
+    const s = tool === 'eraser' ? size.eraser / 4 : tool === 'paint' ? size.paint / 3 : size.pen; d.style.width = d.style.height = Math.max(4, Math.min(22, s * 1.4)) + 'px';
     const c = $('#toolbar .color-dot'); if (c) c.style.background = color;
   }
   function buildToolbar() {
@@ -425,7 +582,9 @@ const Ed = (() => {
     const T = (name, ic, title, fn, attrs = {}) => { const b = h('button', Object.assign({ class: 'tool', title, html: icon(ic) + `<span>${name}</span>` }, attrs)); b.addEventListener('click', e => fn(b, e)); tb.append(b); return b; };
     const sep = () => tb.append(h('div', { class: 'sep' }));
     T('펜', 'pen', '펜', () => setTool('pen'), { 'data-tool': 'pen' });
+    T('색칠', 'paint', '색칠: 선 아래에 색을 칠해요', () => setTool('paint'), { 'data-tool': 'paint' });
     T('지우개', 'eraser', '지우개', () => setTool('eraser'), { 'data-tool': 'eraser' });
+    T('올가미', 'lasso', '둘러싸서 골라 옮기기', () => { setTool('lasso'); toast('옮길 것을 펜으로 빙 둘러싸요'); }, { 'data-tool': 'lasso' });
     T('고르기', 'select', '놓은 것 옮기기', () => setTool('select'), { 'data-tool': 'select' });
     sep();
     tb.append(h('button', { class: 'tool', title: '굵기', onclick: e => popSize(e.currentTarget) }, h('span', { class: 'dot-box' }, h('i', { class: 'size-dot' })), h('span', {}, '굵기')));
@@ -437,6 +596,7 @@ const Ed = (() => {
       T('말풍선', 'bubble', '말풍선', b => popBubble(b));
       T('기호', 'sticker', '만화 기호', b => popStickers(b));
       T('사진', 'photo', '그림 불러오기', () => importPhoto());
+      T('배경', 'paper', '배경 한번에 넣기', b => popBg(b));
     } else {
       T('이름표', 'label', '낙서에 뜻 붙이기', () => { setTool('label'); toast('낙서 위를 눌러 이름표를 붙이세요'); }, { 'data-tool': 'label' });
       T('막대 인형', 'pose', '막대 인형 놓기', b => popPoses(b));
@@ -447,15 +607,68 @@ const Ed = (() => {
     $('#btnAI').textContent = mode === 's' ? '이 낙서로 요청' : '제미나이로 요청';
   }
   function popSize(a) {
-    const key = tool === 'eraser' ? 'eraser' : 'pen';
-    popover(a, h('div', { class: 'pop-row' }, SIZES[key].map(s => h('button', { class: 'pop-size' + (size[key] === s ? ' on' : ''), onclick: () => { size[key] = s; paintSizeDot(); closePop(); } }, h('i', { style: `width:${Math.min(34, key === 'eraser' ? s / 2.4 : s * 1.8)}px;height:${Math.min(34, key === 'eraser' ? s / 2.4 : s * 1.8)}px` })))));
+    const key = tool === 'eraser' || tool === 'paint' ? tool : 'pen', px = s => Math.min(34, key === 'pen' ? s * 1.8 : s / 2.4);
+    popover(a, h('div', { class: 'pop-row' }, SIZES[key].map(s => h('button', { class: 'pop-size' + (size[key] === s ? ' on' : ''), onclick: () => { size[key] = s; paintSizeDot(); closePop(); } }, h('i', { style: `width:${px(s)}px;height:${px(s)}px` })))));
   }
-  function popColor(a) {
-    popover(a, h('div', { class: 'pop-row wrap' }, COLORS.map(c => h('button', { class: 'pop-color' + (color === c ? ' on' : ''), style: `background:${c}`, onclick: () => {
-      color = c; paintSizeDot(); closePop();
-      if (sel && sel.type === 'sticker') { pushUndo(); sel.color = c; requestRender(); scheduleSave(); }
-      else if (tool !== 'pen') setTool('pen');
-    } }))));
+  function remember(c) {
+    recent = [c, ...recent.filter(x => x !== c)].slice(0, 10);
+    try { localStorage.setItem('recentColors', JSON.stringify(recent)); } catch (_) {}
+  }
+  // onPick이 있으면 그 색을 거기에만 쓴다 (올가미로 고른 것 색 바꾸기 등)
+  function popColor(a, onPick) {
+    const pick = c => {
+      closePop(); remember(c);
+      if (onPick) return onPick(c);
+      color = c; paintSizeDot();
+      if (ls) lsRecolor(c);
+      else if (sel && sel.type === 'sticker') { pushUndo(); sel.color = c; requestRender(); scheduleSave(); }
+      else if (tool !== 'pen' && tool !== 'paint') setTool('pen');
+    };
+    const sw_ = c => h('button', { class: 'pop-color sm' + (!onPick && color === c ? ' on' : ''), style: `background:${c}`, title: c, onclick: () => pick(c) });
+    const custom = h('input', { type: 'color', value: /^#[0-9a-f]{6}$/i.test(color) ? color : '#1a1a1a', class: 'color-input' });
+    custom.addEventListener('change', e => pick(e.target.value));
+    popover(a, h('div', { class: 'pop-col color-pop' },
+      recent.length ? [h('label', { class: 'mini' }, '최근에 쓴 색'), h('div', { class: 'pop-row' }, recent.slice(0, 8).map(sw_))] : null,
+      h('div', { class: 'palette' }, PALETTE.flat().map(sw_)),
+      h('label', { class: 'pick-own' }, custom, h('span', {}, '다른 색 직접 고르기'))));
+  }
+
+  // ---------- 배경 한번에 ----------
+  // fn(p)를 대상 컷마다 실행. 컷마다 실행 취소 기록을 남긴다
+  async function eachBgPage(fn) {
+    if (mode !== 'f') setMode('f');
+    const targets = bgAll ? ep.pages : [page()];
+    for (const p of targets) { const hh = H_(p); hh.u.push(snap(p)); if (hh.u.length > 60) hh.u.shift(); hh.r.length = 0; fn(p); }
+    if (bgAll) ep.bgAll = true;
+    sel = null; ls = null; objBar(); syncUndo(); requestRender();
+    for (const p of targets) if (p !== page()) thumbs.delete(p.id);
+    await flush(); loadThumbs();
+    toast(bgAll && ep.pages.length > 1 ? `컷 ${ep.pages.length}장에 모두 넣었어요` : '배경을 바꿨어요');
+  }
+  const setPaper = patch => eachBgPage(p => { p.bg = Object.assign({ color: '#ffffff', pattern: 'none' }, p.bg, patch); });
+  function bgImagePages(img) {
+    return eachBgPage(p => {
+      p.objects = p.objects.filter(o => !(o.bg && o.layer === 'f'));
+      if (img) p.objects.unshift(Object.assign({ id: 'o_' + uid(), type: 'image', layer: 'f', rot: 0, imageId: img.id, bg: true }, coverRect(img.w, img.h)));
+    });
+  }
+  function popBg(a) {
+    const cur = page().bg || {}, bgStamps = STAMPS.filter(s => s.cat === 'bg');
+    const all = h('input', Object.assign({ type: 'checkbox', onchange: e => { bgAll = e.target.checked; } }, bgAll ? { checked: true } : {}));
+    const custom = h('input', { type: 'color', value: cur.color || '#ffffff', class: 'color-input' });
+    custom.addEventListener('change', e => { closePop(); setPaper({ color: e.target.value }); });
+    popover(a, h('div', { class: 'pop-col bg-pop' },
+      h('label', { class: 'check strong' }, all, '모든 컷에 똑같이 넣기'),
+      h('label', { class: 'mini' }, '종이 색'),
+      h('div', { class: 'pop-row wrap wide' }, PAPERS.map(c => h('button', { class: 'pop-color sm' + ((cur.color || '#ffffff') === c ? ' on' : ''), style: `background:${c}`, onclick: () => { closePop(); setPaper({ color: c }); } })),
+        h('label', { class: 'pick-own tiny', title: '다른 색' }, custom)),
+      h('label', { class: 'mini' }, '무늬'),
+      h('div', { class: 'pop-row' }, PATTERNS.map(pt_ => h('button', { class: 'chip' + ((cur.pattern || 'none') === pt_.key ? ' on' : ''), onclick: () => { closePop(); setPaper({ pattern: pt_.key }); } }, pt_.name))),
+      h('label', { class: 'mini' }, '배경 그림'),
+      bgStamps.length ? h('div', { class: 'stamp-grid small' }, bgStamps.map(st => h('button', { class: 'stamp bg', onclick: () => { closePop(); bgImagePages({ id: st.imageId, w: st.w, h: st.h }); } }, stampImg(st), h('span', {}, st.name)))) : h('p', { class: 'help' }, '배경 도장이 아직 없어요. 사진이나 제미나이가 그린 배경을 불러와도 돼요.'),
+      h('div', { class: 'pop-row' },
+        h('button', { class: 'btn small', onclick: async () => { closePop(); const f = await pickFile(); if (!f) return; const ph = await storePhoto(f); bgImagePages(ph); } }, '사진 불러오기'),
+        h('button', { class: 'btn small', onclick: () => { closePop(); bgImagePages(null); } }, '배경 그림 빼기'))));
   }
   function popSmooth(a) {
     const val = h('b', {}, String(smoothing));
@@ -512,7 +725,7 @@ const Ed = (() => {
     p.objects.unshift(obj); sel = null; objBar(); requestRender(); scheduleSave();
   }
 
-  function setMode(m) { mode = m; sel = null; act = null; objBar(); buildToolbar(); rebuildStrokes(); requestRender(); }
+  function setMode(m) { mode = m; sel = null; ls = null; act = null; objBar(); buildToolbar(); rebuildStrokes(); requestRender(); }
 
   // ---------- 제미나이 요청 ----------
   async function openRequest() {
@@ -597,7 +810,7 @@ const Ed = (() => {
   async function loadThumbs() { for (const p of ep.pages) { if (!thumbs.has(p.id)) thumbs.set(p.id, await thumbOf(p)); } paintStrip(); }
   async function gotoPage(i) {
     if (i === idx) return;
-    await flush(); idx = i; sel = null; act = null; objBar();
+    await flush(); idx = i; sel = null; ls = null; act = null; objBar();
     mode = hasFinal(page()) || !hasSketch(page()) ? 'f' : 's';
     buildToolbar(); rebuildStrokes(); render(); paintStrip(); syncUndo();
   }
@@ -616,14 +829,14 @@ const Ed = (() => {
     }
     sel = null; objBar(); rebuildStrokes(); render(); syncUndo(); await flush(); loadThumbs();
   }
-  async function addPage() { await flush(); ep.pages.splice(idx + 1, 0, newPage()); idx++; sel = null; mode = 'f'; objBar(); buildToolbar(); rebuildStrokes(); render(); syncUndo(); await flush(); paintStrip(); $('#stripPages').children[idx].scrollIntoView({ inline: 'nearest', block: 'nearest' }); }
+  async function addPage() { await flush(); const np = newPage(), cp = page(); if (ep.bgAll) { if (cp.bg) np.bg = clone(cp.bg); np.objects = cp.objects.filter(o => o.bg && o.layer === 'f').map(o => Object.assign(clone(o), { id: 'o_' + uid() })); } ep.pages.splice(idx + 1, 0, np); idx++; sel = null; mode = 'f'; objBar(); buildToolbar(); rebuildStrokes(); render(); syncUndo(); await flush(); paintStrip(); $('#stripPages').children[idx].scrollIntoView({ inline: 'nearest', block: 'nearest' }); }
 
   // ---------- 열기 / 닫기 ----------
   async function open(id) {
     ep = id ? await DB.get('episodes', id) : newEpisode();
     if (!id) await DB.put('episodes', ep);
     for (const p of ep.pages) { p.sketch = p.sketch || []; p.strokes = p.strokes || []; p.objects = p.objects || []; p.opts = p.opts || { shot: 'auto', emotion: '기본', bg: 'simple', follow: 'layout' }; }
-    idx = 0; sel = null; act = null; thumbs.clear(); hist.clear();
+    idx = 0; sel = null; ls = null; act = null; thumbs.clear(); hist.clear();
     mode = hasFinal(page()) || !hasSketch(page()) ? 'f' : 's';
     $('#epTitle').value = ep.title;
     view.z = 1; view.x = 0; view.y = 0;
@@ -632,7 +845,7 @@ const Ed = (() => {
   async function close() { await flush(); ep = null; App.home(); }
 
   function init() {
-    cv = $('#cv'); ctx = cv.getContext('2d'); strokeC = mkCanvas(10, 10); sctx = strokeC.getContext('2d');
+    cv = $('#cv'); ctx = cv.getContext('2d'); strokeC = mkCanvas(10, 10); sctx = strokeC.getContext('2d'); paintC = mkCanvas(10, 10); pctx = paintC.getContext('2d');
     const stage = $('#stage');
     stage.addEventListener('pointerdown', onDown); stage.addEventListener('pointermove', onMove);
     stage.addEventListener('pointerup', onUp); stage.addEventListener('pointercancel', onUp);
@@ -668,5 +881,5 @@ const Ed = (() => {
     document.addEventListener('visibilitychange', () => { if (document.hidden && ep) flush(); });
   }
 
-  return { init, open, close, renderPage, thumbOf, flush, newEpisode, get state() { return { ep, idx, mode, tool, sel }; }, _t: { view, zoomAt, zoomStep, zoomFit, setMode, setTool, addObj, addStampObj, undo, redo, fitShape, setBackground, openRequest, page: () => page() } };
+  return { init, open, close, renderPage, thumbOf, flush, newEpisode, get state() { return { ep, idx, mode, tool, sel }; }, _t: { get ls() { return ls; }, lsPick, lsMove: (a, x, y) => { act = a; lsMove(x, y); act = null; }, lsOrig, lsRecolor, lsDelete, lsDuplicate, setPaper, bgImagePages, setBgAll: v => { bgAll = v; }, addPage, gotoPage, view, zoomAt, zoomStep, zoomFit, setMode, setTool, addObj, addStampObj, undo, redo, fitShape, setBackground, openRequest, page: () => page() } };
 })();

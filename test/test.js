@@ -92,6 +92,34 @@ ok('두 조각 합치기와 손으로 범위 지정', () => {
   assert.ok(Math.abs(one.x + one.w / 2 - 680) < 8 && one.w < 260);
 });
 
+ok('칸 수를 알려 주면: 붙어 있는 두 그림도 칸 경계에서 나누고, 기호는 자기 칸으로 간다', () => {
+  const c = canvas(600, 300);
+  ring(c, 150, 150, 100); ring(c, 452, 150, 100);       // 두 그림이 칸 경계(300)에서 거의 맞닿음
+  for (let x = 240; x < 360; x++) for (let t = 0; t < 4; t++) { const i = ((150 + t) * 600 + x) * 4; c.d[i] = c.d[i + 1] = c.d[i + 2] = 20; } // 둘을 잇는 선
+  ring(c, 330, 40, 8, 8);                               // 오른쪽 칸에 있는 작은 기호 (왼쪽 그림에 더 가까움)
+  const auto = S.analyze(c.d, c.w, c.h);
+  assert.strictEqual(auto.pieces.length, 1, '자동으로는 하나로 붙는다');
+  const g = S.analyze(c.d, c.w, c.h, { grid: [2, 1] });
+  assert.strictEqual(g.pieces.length, 2);
+  assert.ok(g.pieces[0].x + g.pieces[0].w <= 301, '왼쪽 조각은 칸 경계를 넘지 않는다');
+  assert.ok(g.pieces[1].y <= 33, '작은 기호는 오른쪽 조각에 들어간다');
+});
+
+ok('선 안쪽 채우기: 좁은 틈이 열린 머리카락 안쪽도 흰색으로 채운다', () => {
+  const c = canvas(300, 300);
+  // 머리카락처럼 아래쪽에 좁은 틈(30px)이 열린 모양
+  for (let y = 60; y < 260; y++) for (let x = 60; x < 240; x++) {
+    const i = (y * 300 + x) * 4, top = y < 66, side = x < 66 || x >= 234, bottom = y >= 254 && (x < 135 || x >= 165);
+    if (top || side || bottom) { c.d[i] = c.d[i + 1] = c.d[i + 2] = 20; }
+  }
+  const res = S.analyze(c.d, c.w, c.h);
+  const plain = S.cut(c.d, res, res.pieces[0]), filled = S.cut(c.d, res, res.pieces[0], 6, true);
+  const mid = (cut) => cut.rgba[((cut.h >> 1) * cut.w + (cut.w >> 1)) * 4 + 3];
+  assert.strictEqual(mid(plain), 0, '채우기 전에는 투명');
+  assert.strictEqual(mid(filled), 255, '채운 뒤에는 불투명');
+  assert.strictEqual(filled.rgba[3], 0, '바깥 모서리는 여전히 투명');
+});
+
 ok('프롬프트: 도장 묶음은 순백 바탕·간격·글자 금지를 요구한다', () => {
   for (const p of P.PACKS) {
     const t = P.pack(p, P.STYLES[0].rules, true);

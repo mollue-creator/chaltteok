@@ -30,6 +30,9 @@ const ICON = {
   undo: '<path d="M8 5L3 10l5 5"/><path d="M3 10h11a6 6 0 0 1 0 12h-3"/>',
   redo: '<path d="M16 5l5 5-5 5"/><path d="M21 10H10a6 6 0 0 0 0 12h3"/>',
   smooth: '<path d="M3 15c3-9 5 6 8-2s5 5 10-5"/>',
+  lasso: '<path d="M12 4c5 0 8 2.5 8 5.5S16.5 15 12 15 4 12.5 4 9.5 7 4 12 4z" stroke-dasharray="2.6 2.4"/><path d="M7.5 14c-1.2 2-.3 4 1.8 4 1.6 0 2 1.6 1 3"/>',
+  paint: '<path d="M14.5 4.5l5 5-7 7-5-5z"/><path d="M7.5 11.5c-2.5 0-4 1.8-4 4.2 0 1.6-.6 2.8-1.5 3.3 3.2.6 7.4-.4 8.5-3.5"/>',
+  paper: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M4 9h16M4 15h16M10 3v18"/>',
   more: '<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>',
 };
 function icon(name) { return `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICON[name]}</svg>`; }

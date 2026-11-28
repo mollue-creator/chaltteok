@@ -96,8 +96,9 @@
       }
       comps.push({ label: id, area, x0, y0, x1, y1 });
     }
-    // 5) 작은 부스러기 정리: 큰 덩어리 가까이 있으면 합치고, 멀리 있는 티끌은 버린다
     const maxArea = comps.reduce((m, c) => Math.max(m, c.area), 0);
+    if (opts.grid) return gridSplit({ w, h, bg, tol, outside, cell, gw, gh, lab, cnt, comps, maxArea }, opts.grid[0], opts.grid[1]);
+    // 5) 작은 부스러기 정리: 큰 덩어리 가까이 있으면 합치고, 멀리 있는 티끌은 버린다
     const big = comps.filter(c => c.area >= maxArea * 0.15);
     const small = comps.filter(c => c.area < maxArea * 0.15);
     const near = Math.max(gw, gh) * 0.05;
@@ -117,6 +118,41 @@
     if (relabel.size) for (let i = 0; i < lab.length; i++) if (relabel.has(lab[i])) lab[i] = relabel.get(lab[i]);
     const res = { w, h, bg, tol, outside, cell, gw, gh, lab, nextLabel: comps.length + 1, pieces: [] };
     res.pieces = order(keep.map(c => bbox(res, c.label)).filter(Boolean));
+    return res;
+  }
+
+  // 칸 수를 알 때: 덩어리마다 가장 많이 걸친 칸에 넣는다.
+  // 한 덩어리가 두 칸에 크게 걸치면(옆 그림과 붙은 경우) 칸 경계에서 나눈다.
+  function gridSplit(g, cols, rows) {
+    const { w, h, cell, gw, gh, lab, cnt, comps, maxArea } = g;
+    const cw = w / cols, ch = h / rows;
+    const cellOf = (gx, gy) => {
+      const px = Math.min(w - 1, gx * cell + cell / 2), py = Math.min(h - 1, gy * cell + cell / 2);
+      return Math.min(rows - 1, (py / ch) | 0) * cols + Math.min(cols - 1, (px / cw) | 0);
+    };
+    const share = new Map(); // label -> Map(cellIdx -> 픽셀 수)
+    for (let gy = 0; gy < gh; gy++) for (let gx = 0; gx < gw; gx++) {
+      const l = lab[gy * gw + gx]; if (!l) continue;
+      if (!share.has(l)) share.set(l, new Map());
+      const m = share.get(l), k = cellOf(gx, gy); m.set(k, (m.get(k) || 0) + cnt[gy * gw + gx]);
+    }
+    const whole = new Map(); // label -> 칸 (통째로 옮길 덩어리)
+    for (const c of comps) {
+      const m = share.get(c.label); if (!m) continue;
+      let best = -1, bv = 0; for (const [k, v] of m) if (v > bv) { bv = v; best = k; }
+      if (c.area < maxArea * 0.15 || bv >= c.area * 0.7) whole.set(c.label, best);
+    }
+    const BASE = 100000;
+    for (let gy = 0; gy < gh; gy++) for (let gx = 0; gx < gw; gx++) {
+      const i = gy * gw + gx, l = lab[i]; if (!l) continue;
+      lab[i] = BASE + (whole.has(l) ? whole.get(l) : cellOf(gx, gy));
+    }
+    const res = { w, h, bg: g.bg, tol: g.tol, outside: g.outside, cell, gw, gh, lab, nextLabel: BASE * 2, pieces: [] };
+    const tiny = maxArea * 0.02;
+    for (let k = 0; k < cols * rows; k++) {
+      const b = bbox(res, BASE + k);
+      if (b && b.w * b.h > tiny) res.pieces.push(b);
+    }
     return res;
   }
 
@@ -152,7 +188,7 @@
   }
 
   // 조각 하나를 투명 바탕 RGBA로 잘라낸다
-  function cut(data, res, piece, pad) {
+  function cut(data, res, piece, pad, fill) {
     pad = pad == null ? 6 : pad;
     const { w, h, cell, gw, lab, outside, bg } = res;
     const x0 = Math.max(0, piece.x - pad), y0 = Math.max(0, piece.y - pad);
@@ -176,7 +212,57 @@
       }
       out[o] = r; out[o + 1] = g; out[o + 2] = b; out[o + 3] = a;
     }
+    if (fill) fillInside(out, ow, oh, bg);
     return { w: ow, h: oh, rgba: out };
+  }
+
+  // 머리카락처럼 선이 열려 있어 투명해진 안쪽을 흰색으로 채운다.
+  // 가장 큰 덩어리(본체)만 기준으로, 가로·세로 모두 선 사이에 있는 빈 픽셀을 칠한다.
+  function fillInside(px, w, h, bg) {
+    // 선이 아닌 흰 면까지 포함하면 이미 채워진 곳이라 계산할 필요가 없다: 진한 선만 본다
+    const N = w * h, comp = new Int32Array(N), stack = new Int32Array(N), sizes = [0];
+    const ink = p => px[p * 4 + 3] >= 40 && (px[p * 4] + px[p * 4 + 1] + px[p * 4 + 2]) < 600;
+    let id = 0;
+    for (let s = 0; s < N; s++) {
+      if (comp[s] || !ink(s)) continue;
+      id++; let sp = 0, n = 0; stack[sp++] = s; comp[s] = id;
+      while (sp) {
+        const p = stack[--sp], x = p % w, y = (p / w) | 0; n++;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          const nx = x + dx, ny = y + dy; if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+          const q = ny * w + nx; if (!comp[q] && ink(q)) { comp[q] = id; stack[sp++] = q; }
+        }
+      }
+      sizes.push(n);
+    }
+    if (!id) return;
+    // 본체를 이루는 큰 선들만 (땀방울, zzz 같은 작은 기호는 빼서 그 사이가 칠해지지 않게)
+    const biggest = Math.max(...sizes), keep = sizes.map(n => n >= biggest * 0.08);
+    const rMin = new Int32Array(h).fill(w), rMax = new Int32Array(h).fill(-1), cMin = new Int32Array(w).fill(h), cMax = new Int32Array(w).fill(-1);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      if (!keep[comp[y * w + x]] || !comp[y * w + x]) continue;
+      if (x < rMin[y]) rMin[y] = x; if (x > rMax[y]) rMax[y] = x;
+      if (y < cMin[x]) cMin[x] = y; if (y > cMax[x]) cMax[x] = y;
+    }
+    // 좁은 틈(머리카락 끝 사이 등)은 이웃 줄을 참고해 메운다
+    const k = Math.max(3, Math.round(Math.max(w, h) * 0.12));
+    const widen = (lo, hi, n) => {
+      const L = Int32Array.from(lo), H = Int32Array.from(hi);
+      for (let i = 0; i < n; i++) for (let j = Math.max(0, i - k); j <= Math.min(n - 1, i + k); j++) {
+        if (hi[j] < 0) continue;
+        // 양쪽 이웃이 모두 있어야 넓힌다 (가장자리를 밖으로 부풀리지 않게)
+        const other = 2 * i - j; if (other < 0 || other >= n || hi[other] < 0) continue;
+        L[i] = Math.min(L[i], Math.max(lo[j], lo[other])); H[i] = Math.max(H[i], Math.min(hi[j], hi[other]));
+      }
+      lo.set(L); hi.set(H);
+    };
+    widen(cMin, cMax, w); widen(rMin, rMax, h);
+    for (let y = 0; y < h; y++) for (let x = rMin[y] + 1; x < rMax[y]; x++) {
+      const o = (y * w + x) * 4;
+      if (px[o + 3] >= 255 || y <= cMin[x] || y >= cMax[x]) continue;
+      const a = px[o + 3] / 255; // 반투명 가장자리는 흰 바탕 위에 겹쳐 놓은 색으로
+      px[o] = px[o] * a + bg[0] * (1 - a); px[o + 1] = px[o + 1] * a + bg[1] * (1 - a); px[o + 2] = px[o + 2] * a + bg[2] * (1 - a); px[o + 3] = 255;
+    }
   }
 
   // 여러 조각을 하나로
